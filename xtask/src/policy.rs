@@ -35,6 +35,7 @@ const FIDELITYFX_BUILD_SOURCES: &[&str] = &[
     "scripts/fidelityfx/batch-smoke.cpp",
     "scripts/fidelityfx/build-shaders.py",
     "scripts/fidelityfx/frame-interpolation-batch.patch",
+    "scripts/fidelityfx/frame-interpolation-geometry-history.patch",
     "scripts/fidelityfx/frame-interpolation-phase.patch",
     "scripts/fidelityfx/standalone-provider.patch",
 ];

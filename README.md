@@ -214,6 +214,11 @@ Download the **Minimal package** from the AMD release and extract it to a
 folder of your choice. `$sdk` should point to the extracted folder containing
 `Kits/FidelityFX`. The script compiles the 4x provider from the public SDK source,
 checks all three generated surfaces on D3D12, and installs the DLL locally.
+The default 4x provider uses the previous frame's depth and motion vectors
+to reject occluded color samples at fast-moving edges. This reduces trails
+behind objects such as vehicle bumpers without changing the real frames,
+FSR 4 Quality, or the 4x multiplier. Rebuild the DLL with the command below
+when upgrading from an earlier 4x provider.
 [AMD FidelityFX SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0)
 
 ```powershell
@@ -255,8 +260,13 @@ $play = @{
 `-PrepareOnly` should show `target\fg-visual\diag\victory.exe`,
 `frame_generation_multiplier_requested: 4`, a path in
 `frame_generation_batch_dll`, and `ultra_low`, `borderless` and
-`warm_shaders` set to true. A missing batch DLL selects the signed AMD 2x
-swapchain at runtime.
+`warm_shaders` set to true. The performance profile also enables
+`gpu_root_constants` and `safe_gathering`. The latter gathers physical pages
+without moving active aliases or pages being written by DirectStorage.
+A missing batch DLL selects the signed AMD 2x swapchain at runtime.
+
+For an isolated comparison, pass `-More @{ VICTORY_ROOT_CBV_GPU = '0'; VICTORY_GATHER = '0' }`
+to disable both LITE Steel ports.
 
 To reproduce the reference session's capture, run the same command with the
 following option. Once gameplay starts, look for

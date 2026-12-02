@@ -3,6 +3,7 @@
 # -Safe         without the newer, faster ways (the first thing to try when something is wrong)
 # -RayTracing   the title's own ray-traced indirect light: lit interiors, about a third slower
 # -Build        diag or release; the speed profile prefers the validated target/fg-paced build
+# -Binary       use the specified executable for this session
 # -Fullscreen   request DXGI exclusive fullscreen
 # -Windowed     use a decorated window up to 1600x900
 # -Native       use the original presentation and upscaling path
@@ -37,6 +38,7 @@ param(
     [string]$FidelityFxDir,
     [string]$SettingsFile,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
+    [string]$Binary,
     [hashtable]$More = @{}
 )
 $performanceProfile = !$Native -and !$Safe
@@ -89,6 +91,9 @@ if ($performanceProfile) {
     $settings.VICTORY_LATE_WAIT = '3'
     $settings.VICTORY_ASYNC_PRESENT_COPY = '1'
     $settings.VICTORY_INPLACE = '2'
+    # LITE Steel ports validated together on the stable Series S profile.
+    $settings.VICTORY_ROOT_CBV_GPU = '1'
+    $settings.VICTORY_GATHER = '1'
     $settings.VICTORY_RECORDED_BUFFERS = '1'
     $settings.VICTORY_UAV_WRITE_PROOF = '1'
     # Faulting stores run beside the guard through the vectored handler: A/B on this machine showed
@@ -160,6 +165,7 @@ $visualBuild = Join-Path $PSScriptRoot "..\target\fg-visual\$Build\victory.exe"
 if ($performanceProfile -and (Test-Path -LiteralPath $visualBuild -PathType Leaf)) {
     $victory = $visualBuild
 }
+if ($Binary) { $victory = (Resolve-Path -LiteralPath $Binary -ErrorAction Stop).Path }
 if (-not (Test-Path $victory)) { Write-Host "No $victory. Build it first (README.md)."; return }
 if (-not (Test-Path $Exe)) { Write-Host "No $Exe."; return }
 if ($SettingsFile) { $SettingsFile = (Resolve-Path -LiteralPath $SettingsFile -ErrorAction Stop).Path }
@@ -186,6 +192,8 @@ if ($PrepareOnly) {
         window_max = $settings.VICTORY_WINDOW_MAX
         memory_window_kib = $settings.VICTORY_WINDOW_KB
         compact_tails = $settings.VICTORY_WINDOW_TAILS -eq '1'
+        gpu_root_constants = $settings.VICTORY_ROOT_CBV_GPU -eq '1'
+        safe_gathering = $settings.VICTORY_GATHER -eq '1'
         late_wait = $settings.VICTORY_LATE_WAIT
         in_place = $settings.VICTORY_INPLACE
         recorded_buffers = $settings.VICTORY_RECORDED_BUFFERS -eq '1'

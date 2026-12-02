@@ -975,6 +975,9 @@ fn root_view(list: &HostList, address: u64, srv: bool) -> Option<u64> {
         crate::book::root(gpu, len);
         return Some(gpu);
     }
+    if crate::host::root_cbv_gpu() && let Some(gpu) = list.constants_on_card(&shadow, address, len) {
+        return Some(gpu);
+    }
     list.fill_scratch(address as *const u8, len)
 }
 
@@ -3692,6 +3695,17 @@ impl State {
                 let used = entries().find(|u| u.table_offset_dwords / 8 == k);
                 match crate::descriptor::view(table + u64::from(k) * 32) {
                     Some(View::Constant(address, size)) => {
+                        if crate::host::root_cbv_gpu()
+                            && size != 0
+                            && let Some(shadow) = crate::shadow::find(address, u64::from(size))
+                            && shadow.written()
+                            && shadow.gpu(address).is_multiple_of(256)
+                            && shadow.offset(address) + u64::from(size).next_multiple_of(256) <= shadow.width()
+                        {
+                            shadow.refresh(list, address, u64::from(size));
+                            host.constant_at(index, &shadow.buffer, shadow.gpu(address), size);
+                            continue;
+                        }
                         let Some((buffer, gpu, to)) = list.scratch_held(u64::from(size)) else {
                             host.make_null(index);
                             continue;

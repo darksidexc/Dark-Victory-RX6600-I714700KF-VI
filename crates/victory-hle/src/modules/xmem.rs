@@ -33,6 +33,7 @@ use windows_sys::core::BOOL;
 use crate::{HleModule, hle_export};
 
 const MIB: usize = 1 << 20;
+mod gather;
 
 /// Whether we run under Wine (its ntdll exports `wine_get_version`).
 pub(crate) fn on_wine() -> bool {
@@ -396,6 +397,7 @@ struct Section {
     window: std::sync::OnceLock<usize>,
     /// A bit per page: committed, as far as [`Section::window`] asked.
     committed: Box<[std::sync::atomic::AtomicU64]>,
+    gathered: bool,
 }
 
 impl Section {
@@ -557,6 +559,12 @@ fn shown_mut() -> RwLockWriteGuard<'static, Shown> {
 }
 
 impl Shown {
+    fn contains(&self, slice: &Slice) -> bool {
+        let section = Arc::as_ptr(&slice.section) as usize;
+        self.pages.contains_key(&(section, slice.index))
+            || self.long.iter().any(|&(_, len, of, index)| of == section && (index..index + len / PAGE).contains(&slice.index))
+    }
+
     fn note(&mut self, base: usize, len: usize, slice: &Slice) {
         let section = Arc::as_ptr(&slice.section) as usize;
         if len / PAGE > SHORT {
@@ -687,6 +695,7 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         pages: n,
         window: std::sync::OnceLock::new(),
         committed: (0..n.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
+        gathered: false,
     });
     let mut table = page_table_mut();
     let first = table.next_page;
@@ -834,6 +843,7 @@ pub(crate) fn pages_shown(pages: &[usize], offset: usize, len: usize) -> Vec<(us
 /// costs a map, a commit and an unmap (which flushes every core's TLB).
 /// False if a page is unknown or the host fails.
 pub(crate) fn write_physical(pages: &[usize], offset: usize, data: &[u8]) -> bool {
+    let _writer = gather::Writer::begin(pages);
     let Some(runs) = runs(pages, offset, data.len()) else {
         return false;
     };
@@ -858,10 +868,11 @@ pub(crate) fn write_physical(pages: &[usize], offset: usize, data: &[u8]) -> boo
 /// Bytes `[offset, offset + len)` of physical pages, writable in place
 /// until dropped: DirectStorage decodes into it instead of a buffer it
 /// would then copy.
-pub(crate) struct PageWindow {
+pub(crate) struct PageWindow<'a> {
     view: Window,
     within: usize,
     len: usize,
+    _writer: gather::Writer<'a>,
 }
 
 enum Window {
@@ -870,7 +881,7 @@ enum Window {
     Own(View),
 }
 
-impl PageWindow {
+impl PageWindow<'_> {
     pub(crate) fn bytes(&mut self) -> &mut [u8] {
         let (within, len) = (self.within, self.len);
         match &mut self.view {
@@ -888,7 +899,8 @@ impl PageWindow {
 /// `None` otherwise (pages of several allocations, out of order, or
 /// unknown, or a host failure), which `write_physical` then handles or
 /// reports.
-pub(crate) fn page_window(pages: &[usize], offset: usize, len: usize) -> Option<PageWindow> {
+pub(crate) fn page_window(pages: &[usize], offset: usize, len: usize) -> Option<PageWindow<'_>> {
+    let writer = gather::Writer::begin(pages);
     let runs = runs(pages, offset, len)?;
     let [(slice, n)] = runs.as_slice() else {
         return None;
@@ -901,6 +913,7 @@ pub(crate) fn page_window(pages: &[usize], offset: usize, len: usize) -> Option<
         view,
         within: offset % PAGE,
         len,
+        _writer: writer,
     })
 }
 
@@ -1222,6 +1235,7 @@ pub extern "system" fn XMemMapPhysicalPages(
     let Some(pages) = pages else {
         return address;
     };
+    gather::pages(base, &pages);
     let slices: Vec<Option<Slice>> = {
         let table = page_table();
         pages.iter().map(|page| table.pages.get(page).cloned()).collect()

@@ -2898,6 +2898,7 @@ struct Deferred {
     /// descriptor heaps): the title may release its objects before it
     /// submits the list.
     kept: Vec<windows::core::IUnknown>,
+    card_constants: Option<(ID3D12Resource, u64)>,
     /// Title descriptor heaps this recording binds. The heap-sync worker can
     /// finish these before unrelated heaps and let the submission proceed.
     descriptor_heaps: Vec<usize>,
@@ -2956,6 +2957,7 @@ impl Deferred {
         self.texture_upload_pieces.clear();
         self.upload_bytes = 0;
         self.kept.clear();
+        self.card_constants = None;
         self.descriptor_heaps.clear();
         self.bound.clear();
         self.refreshed.clear();
@@ -4721,6 +4723,7 @@ pub(crate) mod indirects;
 #[cfg(feature = "diagnostics")]
 mod panel;
 mod place;
+pub(crate) use place::root_cbv_gpu;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod publication;
 pub(crate) mod coherence;
@@ -7401,6 +7404,9 @@ impl HostList {
             self.indirect_common(&scratch);
         }
         self.batches_common();
+        if root_cbv_gpu() {
+            self.card_constants_common();
+        }
         self.card_budget_out();
         self.take_coming();
         if recorded_buffers() {
@@ -10460,6 +10466,7 @@ impl Meter {
                 slow[1] as f64 / 1e3 / frames,
                 slow[2] as f64 / 1e3
             );
+            place::say_constants(frames);
             if crate::shadow::cards() {
                 let per_frame = |i: usize| card[i] as f64 / frames;
                 tracing::info!(

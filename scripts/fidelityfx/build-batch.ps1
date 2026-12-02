@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$SdkRoot,
     [string]$Dxc,
-    [string]$CMake
+    [string]$CMake,
+    [string]$OutputDirectory = (Join-Path $env:LOCALAPPDATA 'victory')
 )
 $ErrorActionPreference = 'Stop'
 function Invoke-Native([string]$Program, [string[]]$Arguments) {
@@ -33,7 +34,7 @@ if (!$CMake) {
     if (!$CMake) { throw 'Install the Visual Studio C++ CMake tools or pass -CMake with the full path.' }
 }
 
-$victory = Join-Path $env:LOCALAPPDATA 'victory'
+$victory = $OutputDirectory
 $work = Join-Path ([IO.Path]::GetTempPath()) ('vfg-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
 $sdk = Join-Path $work 'sdk'
 $kit = Join-Path $sdk 'Kits\FidelityFX'
@@ -45,7 +46,7 @@ New-Item -ItemType Directory -Path $kit -Force | Out-Null
 foreach ($folder in 'api', 'backend', 'framegeneration', 'upscalers') {
     Copy-Item -LiteralPath (Join-Path $original $folder) -Destination $kit -Recurse
 }
-foreach ($patch in 'frame-interpolation-phase.patch', 'frame-interpolation-batch.patch', 'standalone-provider.patch') {
+foreach ($patch in 'frame-interpolation-phase.patch', 'frame-interpolation-batch.patch', 'standalone-provider.patch', 'frame-interpolation-geometry-history.patch') {
     Invoke-Native 'git' @('-C', $sdk, 'apply', (Join-Path $PSScriptRoot $patch))
 }
 $dxcPath = (Resolve-Path -LiteralPath $Dxc).Path

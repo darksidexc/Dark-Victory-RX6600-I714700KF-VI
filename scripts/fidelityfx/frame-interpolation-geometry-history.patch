@@ -1,0 +1,224 @@
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/ffx_frameinterpolation.h
+@@ -312,6 +312,9 @@
+ } FfxFrameInterpolationDispatchFlags;
+ 
+ typedef struct FfxFrameInterpolationDispatchDescription {
++    // The provider's other prepare slot holds the actual previous frame.
++    FfxApiResource                      previousDilatedDepth;
++    FfxApiResource                      previousDilatedMotionVectors;
+     uint32_t                            outputCount;
+     FfxApiResource                      additionalOutputs[2];
+ 
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_provider_fsr3framegeneration.cpp
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_provider_fsr3framegeneration.cpp
+@@ -51,6 +51,7 @@
+     FfxFrameInterpolationContext fiContext;
+     FfxResourceInternal sharedResources[FFX_FSR3_RESOURCE_IDENTIFIER_COUNT];
+     uint32_t            sharedResoureFrameToggle;
++    uint64_t            preparedFrameIDs[2];
+     uint32_t effectContextIdShared;
+     float deltaTime;
+     bool asyncWorkloadSupported;
+@@ -152,6 +153,8 @@
+             TRY2(ffxFrameInterpolationGetSharedResourceDescriptions(&internal_context->fiContext, &fiResourceDescs));
+ 
+             internal_context->sharedResoureFrameToggle = 0;
++            internal_context->preparedFrameIDs[0] = UINT64_MAX;
++            internal_context->preparedFrameIDs[1] = UINT64_MAX;
+             wchar_t Name[256] = {};
+             for (FfxUInt32 i = 0; i < 2; i++)
+             {
+@@ -649,6 +652,22 @@
+             fiDispatchDesc.cameraFovAngleVertical = prepDesc->cameraFovAngleVertical;
+             fiDispatchDesc.dilatedDepth = internal_context->backendInterfaceShared.fpGetResource( &internal_context->backendInterfaceShared, internal_context->sharedResources[FFX_FSR3_RESOURCE_IDENTIFIER_DILATED_DEPTH_0 + (internal_context->sharedResoureFrameToggle * FFX_FSR3_RESOURCE_IDENTIFIER_UPSCALED_COUNT)]);
+             fiDispatchDesc.dilatedMotionVectors = internal_context->backendInterfaceShared.fpGetResource( &internal_context->backendInterfaceShared, internal_context->sharedResources[FFX_FSR3_RESOURCE_IDENTIFIER_DILATED_MOTION_VECTORS_0 + (internal_context->sharedResoureFrameToggle * FFX_FSR3_RESOURCE_IDENTIFIER_UPSCALED_COUNT)]);
++            const uint32_t currentSlot = internal_context->sharedResoureFrameToggle;
++            const uint32_t previousSlot = currentSlot ^ 1;
++            const auto& previousPrep = internal_context->prepareDescriptions[(desc->frameID - 1) % MAX_QUEUED_FRAMES];
++            if (!bReset && desc->frameID > 0 && internal_context->lastFrameID == desc->frameID - 1 &&
++                internal_context->preparedFrameIDs[currentSlot] == desc->frameID &&
++                internal_context->preparedFrameIDs[previousSlot] == desc->frameID - 1 &&
++                previousPrep.renderSize.width == prepDesc->renderSize.width &&
++                previousPrep.renderSize.height == prepDesc->renderSize.height)
++            {
++                auto& backend = internal_context->backendInterfaceShared;
++                const auto offset = previousSlot * FFX_FSR3_RESOURCE_IDENTIFIER_UPSCALED_COUNT;
++                fiDispatchDesc.previousDilatedDepth = backend.fpGetResource(
++                    &backend, internal_context->sharedResources[FFX_FSR3_RESOURCE_IDENTIFIER_DILATED_DEPTH_0 + offset]);
++                fiDispatchDesc.previousDilatedMotionVectors = backend.fpGetResource(
++                    &backend, internal_context->sharedResources[FFX_FSR3_RESOURCE_IDENTIFIER_DILATED_MOTION_VECTORS_0 + offset]);
++            }
+             fiDispatchDesc.reconstructedPrevDepth = internal_context->backendInterfaceShared.fpGetResource( &internal_context->backendInterfaceShared, internal_context->sharedResources[FFX_FSR3_RESOURCE_IDENTIFIER_RECONSTRUCTED_PREVIOUS_NEAREST_DEPTH_0 + (internal_context->sharedResoureFrameToggle * FFX_FSR3_RESOURCE_IDENTIFIER_UPSCALED_COUNT)]);
+ 
+             if (desc->generationRect.height == 0 && desc->generationRect.width == 0)
+@@ -808,6 +827,7 @@
+         dispatchDesc.reconstructedPrevDepth = internal_context->backendInterfaceShared.fpGetResource( &internal_context->backendInterfaceShared, internal_context->sharedResources[FFX_FSR3_RESOURCE_IDENTIFIER_RECONSTRUCTED_PREVIOUS_NEAREST_DEPTH_0 + (internal_context->sharedResoureFrameToggle * FFX_FSR3_RESOURCE_IDENTIFIER_UPSCALED_COUNT)]);
+ 
+         TRY2(ffxFrameInterpolationPrepare(&internal_context->fiContext, &dispatchDesc));
++        internal_context->preparedFrameIDs[internal_context->sharedResoureFrameToggle] = desc->frameID;
+ 
+         break;
+     }
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_resources.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_resources.h
+@@ -84,7 +84,9 @@
+ #define FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_DEFAULT_DISTORTION_FIELD                     46
+ #define FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_DISTORTION_FIELD                             47
+ 
+-#define FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_COUNT                                        48
++#define FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_PREVIOUS_DILATED_DEPTH                        48
++#define FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_PREVIOUS_DILATED_MOTION_VECTORS               49
++#define FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_COUNT                                        50
+ 
+ #define FFX_FRAMEINTERPOLATION_CONSTANTBUFFER_IDENTIFIER                                        0
+ #define FFX_FRAMEINTERPOLATION_INPAINTING_PYRAMID_CONSTANTBUFFER_IDENTIFIER                     1
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_frameinterpolation_private.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_frameinterpolation_private.h
+@@ -83,7 +83,7 @@
+ 
+     int32_t colorRectBase[2];
+     int32_t advanceHistory;
+-    int32_t _pad2;
++    int32_t hasGeometryHistory;
+ } FrameInterpolationConstants;
+ 
+ typedef struct InpaintingPyramidConstants {
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_frameinterpolation.cpp
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_frameinterpolation.cpp
+@@ -61,6 +61,8 @@
+     {FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_DISTORTION_FIELD,                           L"r_input_distortion_field"},
+ 
+     {FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_DILATED_DEPTH,                              L"r_dilated_depth"},
++    {FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_PREVIOUS_DILATED_DEPTH,                     L"r_previous_dilated_depth"},
++    {FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_PREVIOUS_DILATED_MOTION_VECTORS,            L"r_previous_dilated_motion_vectors"},
+     {FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_DILATED_MOTION_VECTORS,                     L"r_dilated_motion_vectors"},
+     {FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_RECONSTRUCTED_DEPTH_PREVIOUS_FRAME,         L"r_reconstructed_depth_previous_frame"},
+     {FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_RECONSTRUCTED_DEPTH_INTERPOLATED_FRAME,     L"r_reconstructed_depth_interpolated_frame"},
+@@ -1103,6 +1105,29 @@
+             contextPrivate->effectContextId,
+             &contextPrivate->srvResources[FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_DILATED_MOTION_VECTORS]);
+     }
++    const bool hasGeometryHistory = !contextPrivate->constants.Reset &&
++        !ffxFrameInterpolationResourceIsNull(params->previousDilatedDepth) &&
++        !ffxFrameInterpolationResourceIsNull(params->previousDilatedMotionVectors) &&
++        ffxFrameInterpolationResourceIsNull(params->distortionField);
++    contextPrivate->constants.hasGeometryHistory = hasGeometryHistory;
++    const auto previousDepth = FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_PREVIOUS_DILATED_DEPTH;
++    const auto previousMotion = FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_PREVIOUS_DILATED_MOTION_VECTORS;
++    auto& backend = contextPrivate->contextDescription.backendInterface;
++    if (hasGeometryHistory)
++    {
++        FFX_VALIDATE(backend.fpRegisterResource(&backend, &params->previousDilatedDepth,
++            contextPrivate->effectContextId, &contextPrivate->srvResources[previousDepth]));
++        FFX_VALIDATE(backend.fpRegisterResource(&backend, &params->previousDilatedMotionVectors,
++            contextPrivate->effectContextId, &contextPrivate->srvResources[previousMotion]));
++    }
++    else
++    {
++        contextPrivate->srvResources[previousDepth] =
++            contextPrivate->srvResources[FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_DILATED_DEPTH];
++        contextPrivate->srvResources[previousMotion] =
++            contextPrivate->srvResources[FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_DILATED_MOTION_VECTORS];
++    }
++
+     if (!ffxFrameInterpolationResourceIsNull(params->reconstructedPrevDepth))
+     {
+         contextPrivate->contextDescription.backendInterface.fpRegisterResource(
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -84,11 +84,12 @@
+ 
+         FfxInt32x2      colorRectBase;
+         FfxInt32        advanceHistory;
+-        FfxInt32        _pad2;
++        FfxInt32        hasGeometryHistory;
+     }
+ 
+     // The vector fields keep AMD's half-delta encoding. Convert only when
+     // projecting to a particular point in the interval.
++    FfxBoolean HasGeometryHistory() { return hasGeometryHistory != 0; }
+     FfxBoolean AdvanceHistory() { return advanceHistory != 0; }
+     FfxFloat32 InterpolationPhase() { return interpolationPhase; }
+     FfxFloat32 ToPreviousScale() { return 2.0f * InterpolationPhase(); }
+@@ -323,6 +324,11 @@
+     {
+         return r_dilated_depth[iPxPos].x;
+     }
++#endif
++
++#ifdef FFX_FRAMEINTERPOLATION_BIND_SRV_PREVIOUS_DILATED_DEPTH
++    Texture2D<FfxFloat32> r_previous_dilated_depth FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_PREVIOUS_DILATED_DEPTH);
++    Texture2D<FfxFloat32x2> r_previous_dilated_motion_vectors FFX_DECLARE_SRV(FFX_FRAMEINTERPOLATION_BIND_SRV_PREVIOUS_DILATED_MOTION_VECTORS);
+ #endif
+ 
+ #ifdef FFX_FRAMEINTERPOLATION_BIND_SRV_RECONSTRUCTED_DEPTH_PREVIOUS_FRAME
+--- a/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
++++ b/Kits/FidelityFX/framegeneration/fsr3/internal/shaders/ffx_frameinterpolation_pass.hlsl
+@@ -29,6 +29,10 @@
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_DISOCCLUSION_MASK                       6
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_INPAINTING_PYRAMID                      7
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_COUNTERS                                8
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_DEPTH                           9
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_DILATED_MOTION_VECTORS                 10
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_PREVIOUS_DILATED_DEPTH                11
++#define FFX_FRAMEINTERPOLATION_BIND_SRV_PREVIOUS_DILATED_MOTION_VECTORS        12
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT                                  0
+ #define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_MASK                         1
+--- a/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/Kits/FidelityFX/framegeneration/fsr3/include/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -80,6 +80,39 @@
+     fInPaintingWeight = ffxSaturate(ffxMax(fInPaintingWeight, fFactor));
+ }
+ 
++// Reconstructed previous depth only contains surfaces visible in the current
++// frame. Use actual history to catch foreground color covering a projected
++// background sample, including when optical flow would reintroduce that color.
++FfxBoolean PreviousSampleCrossesMovingEdge(FfxFloat32x2 uv, VectorFieldEntry gameMv)
++{
++    if (!HasGeometryHistory() || gameMv.bPosOutside || gameMv.bNegOutside)
++        return false;
++
++    const FfxFloat32x2 halfMotionPixels = gameMv.fMotionVector * RenderSize();
++    if (dot(halfMotionPixels, halfMotionPixels) < 64.0f)
++        return false;
++
++    const FfxFloat32x2 currUv = uv - gameMv.fMotionVector * ToCurrentScale();
++    const FfxFloat32x2 prevUv = uv + gameMv.fMotionVector * ToPreviousScale();
++    const FfxInt32x2 currPx = FfxInt32x2(currUv * RenderSize());
++    const FfxInt32x2 prevPx = FfxInt32x2(prevUv * RenderSize());
++    if (!IsOnScreen(currPx, RenderSize()) || !IsOnScreen(prevPx, RenderSize()))
++        return false;
++
++    const FfxFloat32x2 currMotion = LoadDilatedMotionVector(currPx) * RenderSize();
++    const FfxFloat32x2 prevMotion = r_previous_dilated_motion_vectors[prevPx] * RenderSize();
++    const FfxFloat32x2 error = currMotion - 2.0f * halfMotionPixels;
++    const FfxFloat32 currSpeed2 = dot(currMotion, currMotion);
++    if (dot(error, error) > currSpeed2 * 0.0625f ||
++        dot(prevMotion, prevMotion) > currSpeed2 * 0.0625f)
++        return false;
++
++    const FfxFloat32 currDepth = ConvertFromDeviceDepthToViewSpace(LoadDilatedDepth(currPx));
++    const FfxFloat32 prevDepth = ConvertFromDeviceDepthToViewSpace(r_previous_dilated_depth[prevPx]);
++    // Allow modest depth drift from camera motion between the source images.
++    return currDepth > 0.0f && prevDepth > 0.0f && prevDepth <= currDepth * 1.03f;
++}
++
+ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolatedColor, inout FfxFloat32 fInPaintingWeight)
+ {
+     const FfxFloat32x2 fUvInUpscalerOutputSpace = (FfxFloat32x2(iPxPos - ColorRectBase()) + 0.5f) / ColorRectSize();
+@@ -102,6 +135,13 @@
+ 
+     InterpolationSourceColor fPrevColorGame = SampleTextureBilinear(false, fUvInScreenSpace, +gameMv.fMotionVector * ToPreviousScale() * fUvLetterBoxScale, DisplaySize()); // Get in previous frame buffer, the color of interpolated pixel
+     InterpolationSourceColor fCurrColorGame = SampleTextureBilinear(true, fUvInScreenSpace, -gameMv.fMotionVector * ToCurrentScale() * fUvLetterBoxScale, DisplaySize()); // Get color in current framebuffer, of color of interpolated pixel
++
++    if (fCurrColorGame.fBilinearWeightSum > 0.0f &&
++        PreviousSampleCrossesMovingEdge(fUvInUpscalerOutputSpace, gameMv))
++    {
++        fInterpolatedColor = fCurrColorGame.fRaw;
++        return;
++    }
+ 
+     InterpolationSourceColor fPrevColorOF = SampleTextureBilinear(false, fUvInScreenSpace, +ofMv.fMotionVector * ToPreviousScale() * fUvLetterBoxScale, DisplaySize());
+     InterpolationSourceColor fCurrColorOF = SampleTextureBilinear(true, fUvInScreenSpace, -ofMv.fMotionVector * ToCurrentScale() * fUvLetterBoxScale, DisplaySize());

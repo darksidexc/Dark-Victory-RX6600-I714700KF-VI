@@ -191,7 +191,70 @@ fn shaders_own(src: usize, len: usize) -> Option<std::sync::Arc<Shadow>> {
     crate::shadow::peek(src as u64, len as u64).filter(|s| s.written() && !s.in_place())
 }
 
+pub(crate) fn root_cbv_gpu() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_ROOT_CBV_GPU"))
+}
+
+static CONSTANTS_ON_CARD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const CONSTANT_READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+
+pub(super) fn say_constants(frames: f64) {
+    if root_cbv_gpu() {
+        let copies = CONSTANTS_ON_CARD.swap(0, Ordering::Relaxed);
+        tracing::info!(copies_per_frame = copies as f64 / frames, "GPU root constant copies");
+    }
+}
+
 impl HostList {
+    fn finish_card_constants(&self, buffer: &ID3D12Resource) {
+        // SAFETY: this open recording left its scratch in CONSTANT_READ.
+        unsafe { self.list.ResourceBarrier(&[transition(buffer, CONSTANT_READ, D3D12_RESOURCE_STATE_COMMON)]) };
+    }
+
+    pub(super) fn card_constants_common(&self) {
+        if let Some((buffer, _)) = &self.deferred().card_constants {
+            self.finish_card_constants(buffer);
+        }
+    }
+
+    /// Adapted from VIctory LITE Steel (GPL-3.0). A disjoint scratch slice
+    /// per binding remains live until this recording can be reset.
+    pub(crate) fn constants_on_card(&self, shadow: &std::sync::Arc<Shadow>, address: u64, len: u64) -> Option<u64> {
+        const CHUNK: u64 = 256 << 10;
+        if len == 0 || len > (64 << 10) || shadow.in_place() || !shadow.written() {
+            return None;
+        }
+        let host = host()?;
+        let size = len.next_multiple_of(256);
+        let (buffer, offset) = {
+            let mut deferred = self.deferred();
+            if deferred.card_constants.as_ref().is_none_or(|(_, used)| *used + size > CHUNK) {
+                let buffer = host.uav_buffer(CHUNK)?;
+                if let Some((previous, _)) = deferred.card_constants.replace((buffer, 0)) {
+                    self.finish_card_constants(&previous);
+                    deferred.kept.push(previous.into());
+                }
+            }
+            let (buffer, used) = deferred.card_constants.as_mut()?;
+            let offset = *used;
+            *used += size;
+            (buffer.clone(), offset)
+        };
+        shadow.refresh(self, address, len);
+        let before = if offset == 0 { D3D12_RESOURCE_STATE_COMMON } else { CONSTANT_READ };
+        // SAFETY: an open list and live buffers; the refresh keeps the
+        // source and this recording owns the aligned destination slice.
+        unsafe {
+            wait_for_all(host, &self.list);
+            self.list.ResourceBarrier(&[transition(&buffer, before, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            self.list.CopyBufferRegion(&buffer, offset, &shadow.buffer, shadow.offset(address), len);
+            self.list.ResourceBarrier(&[transition(&buffer, D3D12_RESOURCE_STATE_COPY_DEST, CONSTANT_READ)]);
+            CONSTANTS_ON_CARD.fetch_add(1, Ordering::Relaxed);
+            Some(buffer.GetGPUVirtualAddress() + offset)
+        }
+    }
+
     /// Copies `len` bytes of title memory at `src` to `dst`, at this place of
     /// the list (see the file). `false` if it is to be done at submission.
     pub(crate) fn place_copy(&self, dst: usize, src: usize, len: usize) -> bool {
