@@ -46,7 +46,7 @@ New-Item -ItemType Directory -Path $kit -Force | Out-Null
 foreach ($folder in 'api', 'backend', 'framegeneration', 'upscalers') {
     Copy-Item -LiteralPath (Join-Path $original $folder) -Destination $kit -Recurse
 }
-foreach ($patch in 'frame-interpolation-phase.patch', 'frame-interpolation-batch.patch', 'standalone-provider.patch', 'frame-interpolation-geometry-history.patch') {
+foreach ($patch in 'frame-interpolation-phase.patch', 'frame-interpolation-batch.patch', 'standalone-provider.patch') {
     Invoke-Native 'git' @('-C', $sdk, 'apply', (Join-Path $PSScriptRoot $patch))
 }
 $dxcPath = (Resolve-Path -LiteralPath $Dxc).Path

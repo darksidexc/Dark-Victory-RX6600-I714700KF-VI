@@ -37,7 +37,7 @@ session. The native rate and the displayed rate vary with the route and hardware
 
 ## Current milestone
 
-The December 2, 2026 baseline uses Full HD borderless, Series S, Ultra Low,
+The default profile uses Full HD borderless, Series S, Medium,
 FSR 4 Quality, AMD analytical 4x frame generation and shader warm-up. Texture
 uploads ahead of use and partial mip uploads are enabled. Compacted texture
 array views now use the host texture's mip indices, and reserved textures
@@ -214,11 +214,6 @@ Download the **Minimal package** from the AMD release and extract it to a
 folder of your choice. `$sdk` should point to the extracted folder containing
 `Kits/FidelityFX`. The script compiles the 4x provider from the public SDK source,
 checks all three generated surfaces on D3D12, and installs the DLL locally.
-The default 4x provider uses the previous frame's depth and motion vectors
-to reject occluded color samples at fast-moving edges. This reduces trails
-behind objects such as vehicle bumpers without changing the real frames,
-FSR 4 Quality, or the 4x multiplier. Rebuild the DLL with the command below
-when upgrading from an earlier 4x provider.
 [AMD FidelityFX SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0)
 
 ```powershell
@@ -243,8 +238,8 @@ Get-ChildItem 'D:\victory-data\data' -Recurse -Filter settings.xml |
 ```
 
 Use the file associated with the save you will play. The launcher applies
-the Ultra Low settings and FSR Quality to that file. Back it up if you want
-to keep your own graphics settings.
+the tuned Medium settings, FSR Quality, and a 60 FPS cap to that file. Back it up if you want
+to keep your own graphics settings. Pass `-UltraLow` to apply the older preset.
 
 ```powershell
 $settings = 'D:\victory-data\data\<title-id>\storage\settings\settings.xml'
@@ -259,8 +254,9 @@ $play = @{
 
 `-PrepareOnly` should show `target\fg-visual\diag\victory.exe`,
 `frame_generation_multiplier_requested: 4`, a path in
-`frame_generation_batch_dll`, and `ultra_low`, `borderless` and
-`warm_shaders` set to true. The performance profile also enables
+`frame_generation_batch_dll`, `graphics_preset: medium` and
+`ultra_low: false`. `borderless` and `warm_shaders` should be true.
+The performance profile also enables
 `gpu_root_constants` and `safe_gathering`. The latter gathers physical pages
 without moving active aliases or pages being written by DirectStorage.
 A missing batch DLL selects the signed AMD 2x swapchain at runtime.

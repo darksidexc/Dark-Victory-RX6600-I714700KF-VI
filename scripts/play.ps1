@@ -12,7 +12,8 @@
 #             a play; off by default because they cost milliseconds in the loop
 # -FidelityFxDir       AMD SDK 2.4 signedbin folder if installed elsewhere
 # -WarmShaders  warm up to 128 previously used pipelines before running
-# -SettingsFile apply Ultra Low and FSR Quality to the supplied session settings.xml
+# -SettingsFile apply Medium and FSR Quality to the supplied session settings.xml
+# -UltraLow     use Ultra Low instead when applying -SettingsFile
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 #
@@ -37,6 +38,7 @@ param(
     [ValidateSet('auto', 'fsr3', 'fsr4')][string]$Upscaler = 'fsr4',
     [string]$FidelityFxDir,
     [string]$SettingsFile,
+    [switch]$UltraLow,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [string]$Binary,
     [hashtable]$More = @{}
@@ -200,13 +202,20 @@ if ($PrepareOnly) {
         upload_ahead = $settings.VICTORY_UPLOAD_AHEAD -eq '1'
         partial_texture_uploads = $settings.VICTORY_PARTIAL_TEXTURE_UPLOADS -ne '0'
         settings_file = $SettingsFile
-        ultra_low = [bool]($performanceProfile -and $SettingsFile)
+        graphics_preset = $(if ($performanceProfile -and $SettingsFile) {
+            if ($UltraLow) { 'ultra-low' } else { 'medium' }
+        })
+        ultra_low = [bool]($performanceProfile -and $SettingsFile -and $UltraLow)
         borderless = $settings.VICTORY_BORDERLESS -eq '1' -and $settings.VICTORY_FULLSCREEN -ne '1'
     } | ConvertTo-Json
     return
 }
 if ($performanceProfile -and $SettingsFile) {
-    & (Join-Path $PSScriptRoot 'set-low-graphics.ps1') -SettingsFile $SettingsFile -ReduceSceneDetail -FsrQuality
+    if ($UltraLow) {
+        & (Join-Path $PSScriptRoot 'set-low-graphics.ps1') -SettingsFile $SettingsFile -ReduceSceneDetail -FsrQuality
+    } else {
+        & (Join-Path $PSScriptRoot 'set-quality-graphics.ps1') -SettingsFile $SettingsFile
+    }
 }
 
 # (Other settings left over in this window go; where your files are stays.)
